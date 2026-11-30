@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 import os
 import re
 from icalendar import Calendar
@@ -18,11 +19,30 @@ DEFAULT_RENTAL_MINUTES = 35
 FREE_MINUTES = 5
 PLATFORM_FEE = 0.99
 EXTRA_SURCHARGES = 0.99
-LEAD_MINUTES_BEFORE_EVENT = 75  # Adjust if calendar time is STD rather than report time
+LEAD_MINUTES_BEFORE_EVENT = 75
 
 TARGET_MINUTES_BEFORE = 75
-WINDOW_HALF_WIDTH = 7  # Triggers roughly between 68 and 82 minutes before the event
+WINDOW_HALF_WIDTH = 45  # Triggers roughly between 30 and 120 minutes before event
 FORCE_SEND = os.getenv("FORCE_SEND", "false").lower() == "true"
+STATE_FILE = Path(".cache_state/sent_flights.txt")
+
+
+def has_already_sent(flight_key: str) -> bool:
+    if not STATE_FILE.exists():
+        return False
+    sent_entries = {line.strip() for line in STATE_FILE.read_text(encoding="utf-8").splitlines() if line.strip()}
+    return flight_key in sent_entries
+
+
+def record_sent(flight_key: str) -> None:
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    existing = []
+    if STATE_FILE.exists():
+        existing = [line.strip() for line in STATE_FILE.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if flight_key not in existing:
+        existing.append(flight_key)
+    # Keep only the most recent 50 flight keys so the state file stays tiny
+    STATE_FILE.write_text("\n".join(existing[-50:]) + "\n", encoding="utf-8")
 
 
 def get_next_sin_flight(ics_url: str) -> tuple[datetime, str] | None:
