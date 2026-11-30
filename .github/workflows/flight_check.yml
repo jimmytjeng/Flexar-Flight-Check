@@ -21,6 +21,14 @@ jobs:
       TZ: Asia/Singapore
     steps:
       - uses: actions/checkout@v4
+      
+      - name: Restore flight alert state
+        uses: actions/cache@v4
+        with:
+          path: .cache_state/sent_flights.txt
+          key: flexar-sent-flights-${{ github.run_id }}
+          restore-keys: |
+            flexar-sent-flights#
 
       - uses: actions/setup-python@v5
         with:
