@@ -219,7 +219,7 @@ if __name__ == "__main__":
             flight_key,
         )
 
-        if override_mins is not None:
+    if override_mins is not None:
     window_low = max(10.0, active_lead - 60.0)
     window_high = active_lead + 90.0
 else:
