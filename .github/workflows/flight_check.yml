@@ -25,10 +25,10 @@ jobs:
       - name: Restore flight alert state
         uses: actions/cache@v4
         with:
-          path: .cache_state/sent_flights.txt
-          key: flexar-sent-flights-${{ github.run_id }}
+          path: .cache_state
+          key: flexar-state-${{ github.run_id }}
           restore-keys: |
-            flexar-sent-flights#
+            flexar-state-
 
       - uses: actions/setup-python@v5
         with:
