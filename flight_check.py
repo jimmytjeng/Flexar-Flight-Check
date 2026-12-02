@@ -218,13 +218,15 @@ if __name__ == "__main__":
             CHAT_ID,
             flight_key,
         )
+active_lead = override_mins if override_mins is not None else LEAD_MINUTES_BEFORE_EVENT
 
     if override_mins is not None:
-    window_low = max(10.0, active_lead - 60.0)
-    window_high = active_lead + 90.0
-else:
-    window_low = float(MIN_MINUTES_BEFORE)
-    window_high = float(MAX_MINUTES_BEFORE)
+                window_low = max(10.0, active_lead - 60.0)
+                window_high = active_lead + 90.0
+    else:
+                window_low = float(MIN_MINUTES_BEFORE)
+                window_high = float(MAX_MINUTES_BEFORE)
+   
 
 in_window = window_low <= minutes_until <= window_high
 
