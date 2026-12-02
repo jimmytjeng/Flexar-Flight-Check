@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 import os
 import re
@@ -24,25 +25,109 @@ LEAD_MINUTES_BEFORE_EVENT = 75
 TARGET_MINUTES_BEFORE = 75
 WINDOW_HALF_WIDTH = 45  # Triggers roughly between 30 and 120 minutes before event
 FORCE_SEND = os.getenv("FORCE_SEND", "false").lower() == "true"
-STATE_FILE = Path(".cache_state/sent_flights.txt")
+
+STATE_DIR = Path(".cache_state")
+SENT_FILE = STATE_DIR / "sent_flights.txt"
+OVERRIDE_FILE = STATE_DIR / "flight_overrides.json"
 
 
 def has_already_sent(flight_key: str) -> bool:
-    if not STATE_FILE.exists():
+    if not SENT_FILE.exists():
         return False
-    sent_entries = {line.strip() for line in STATE_FILE.read_text(encoding="utf-8").splitlines() if line.strip()}
+    sent_entries = {
+        line.strip()
+        for line in SENT_FILE.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    }
     return flight_key in sent_entries
 
 
 def record_sent(flight_key: str) -> None:
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SENT_FILE.parent.mkdir(parents=True, exist_ok=True)
     existing = []
-    if STATE_FILE.exists():
-        existing = [line.strip() for line in STATE_FILE.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if SENT_FILE.exists():
+        existing = [
+            line.strip()
+            for line in SENT_FILE.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
     if flight_key not in existing:
         existing.append(flight_key)
     # Keep only the most recent 50 flight keys so the state file stays tiny
-    STATE_FILE.write_text("\n".join(existing[-50:]) + "\n", encoding="utf-8")
+    SENT_FILE.write_text("\n".join(existing[-50:]) + "\n", encoding="utf-8")
+
+
+def load_override_state() -> dict:
+    if not OVERRIDE_FILE.exists():
+        return {"last_update_id": 0, "overrides": {}}
+    try:
+        data = json.loads(OVERRIDE_FILE.read_text(encoding="utf-8"))
+        return {
+            "last_update_id": int(data.get("last_update_id", 0)),
+            "overrides": dict(data.get("overrides", {})),
+        }
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return {"last_update_id": 0, "overrides": {}}
+
+
+def save_override_state(state: dict) -> None:
+    OVERRIDE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    # Keep at most the 30 most recent flight overrides
+    overrides = dict(list(state["overrides"].items())[-30:])
+    payload = {
+        "last_update_id": state["last_update_id"],
+        "overrides": overrides,
+    }
+    OVERRIDE_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def process_telegram_commands(
+    bot_token: str,
+    chat_id: str,
+    flight_key: str,
+) -> tuple[bool, int | None]:
+    state = load_override_state()
+    force_now = False
+
+    if bot_token != "YOUR_BOT_TOKEN":
+        url = f"https://api.telegram.org/bot{bot_token}/getUpdates"
+        params = {"offset": state["last_update_id"] + 1, "timeout": 2}
+        resp = requests.get(url, params=params, timeout=10)
+        resp.raise_for_status()
+        data = resp.json()
+
+        for update in data.get("result", []):
+            upd_id = update.get("update_id")
+            if isinstance(upd_id, int):
+                state["last_update_id"] = max(state["last_update_id"], upd_id)
+
+            message = update.get("message") or update.get("edited_message") or {}
+            msg_chat_id = str((message.get("chat") or {}).get("id", ""))
+            if msg_chat_id != str(chat_id):
+                continue
+
+            text = (message.get("text") or "").strip().lower()
+            # Matches /next, /nextflight, /next 90, /pickup 90, or /cmd@botname 90
+            match = re.match(r"^/(next(?:flight)?|pickup)(?:@\w+)?(?:\s+(\d+))?$", text)
+            if not match:
+                continue
+
+            cmd, mins_str = match.group(1), match.group(2)
+            if mins_str is not None:
+                mins_val = int(mins_str)
+                if 10 <= mins_val <= 240:
+                    state["overrides"][flight_key] = mins_val
+                    print(f"Saved pickup lead override for {flight_key}: {mins_val}m")
+                else:
+                    print(f"Ignored out-of-range pickup minutes ({mins_val}); use 10-240.")
+
+            if cmd.startswith("next"):
+                force_now = True
+
+        save_override_state(state)
+
+    override_mins = state["overrides"].get(flight_key)
+    return force_now, int(override_mins) if override_mins is not None else None
 
 
 def get_next_sin_flight(ics_url: str) -> tuple[datetime, str] | None:
@@ -91,8 +176,8 @@ def get_flexar_tier(start_dt: datetime) -> str:
     return "weekday" if weekday <= 3 else "weekend"
 
 
-def estimate_trip(event_dt: datetime) -> dict:
-    pickup_dt = event_dt - timedelta(minutes=LEAD_MINUTES_BEFORE_EVENT)
+def estimate_trip(event_dt: datetime, lead_minutes: int = LEAD_MINUTES_BEFORE_EVENT) -> dict:
+    pickup_dt = event_dt - timedelta(minutes=lead_minutes)
     tier = get_flexar_tier(pickup_dt)
     billed_minutes = max(0, DEFAULT_RENTAL_MINUTES - FREE_MINUTES)
     rate = RATES_PER_MIN[tier]
@@ -100,6 +185,7 @@ def estimate_trip(event_dt: datetime) -> dict:
 
     return {
         "pickup_dt": pickup_dt,
+        "lead_minutes": lead_minutes,
         "tier": tier,
         "rate_per_min": rate,
         "total": total,
@@ -123,28 +209,47 @@ if __name__ == "__main__":
         print("No upcoming SIN-departing flights found.")
     else:
         flight_dt, summary = next_flight
+        flight_key = f"{flight_dt.isoformat()}|{summary}"
         now_local = datetime.now()
         minutes_until = (flight_dt - now_local).total_seconds() / 60.0
 
-        in_window = (
-            (TARGET_MINUTES_BEFORE - WINDOW_HALF_WIDTH)
-            <= minutes_until
-            <= (TARGET_MINUTES_BEFORE + WINDOW_HALF_WIDTH)
+        force_now, override_mins = process_telegram_commands(
+            BOT_TOKEN,
+            CHAT_ID,
+            flight_key,
         )
 
-        est = estimate_trip(flight_dt)
+        active_lead = override_mins if override_mins is not None else LEAD_MINUTES_BEFORE_EVENT
+        window_low = active_lead - WINDOW_HALF_WIDTH
+        window_high = active_lead + WINDOW_HALF_WIDTH
+        in_window = window_low <= minutes_until <= window_high
+        already_sent = has_already_sent(flight_key)
+
+        est = estimate_trip(flight_dt, lead_minutes=active_lead)
+        lead_note = f"{active_lead}m before (custom)" if override_mins is not None else f"{active_lead}m before"
+
         msg = (
             f"Next Flight: {summary}\n"
             f"Scheduled: {flight_dt.strftime('%a %d %b %H:%M')} "
             f"(in ~{int(round(minutes_until))}m)\n"
-            f"Est. Flexar Pickup: {est['pickup_dt'].strftime('%a %d %b %H:%M')}\n"
+            f"Est. Flexar Pickup: {est['pickup_dt'].strftime('%a %d %b %H:%M')} ({lead_note})\n"
             f"Rate Tier: {est['tier'].title()} (S${est['rate_per_min']:.2f}/min)\n"
             f"Est. Fare ({DEFAULT_RENTAL_MINUTES} min): S${est['total']:.2f}"
         )
 
         print(msg)
-        if FORCE_SEND or in_window:
+
+        if FORCE_SEND or force_now or (in_window and not already_sent):
             send_telegram(msg)
-            print("Telegram alert sent.")
+            if in_window and not already_sent:
+                record_sent(flight_key)
+                print("Telegram alert sent and recorded in sent_flights.txt.")
+            else:
+                print("Telegram alert sent via manual/command trigger (cache state unchanged).")
+        elif in_window and already_sent:
+            print("Already sent alert for this flight; skipped duplicate Telegram alert.")
         else:
-            print("Outside target window; skipped sending Telegram alert.")
+            print(
+                f"Outside target window [{window_low:.0f}m, {window_high:.0f}m] "
+                f"(currently {minutes_until:.1f}m); skipped sending Telegram alert."
+            )
