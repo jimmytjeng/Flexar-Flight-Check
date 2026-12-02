@@ -22,8 +22,8 @@ PLATFORM_FEE = 0.99
 EXTRA_SURCHARGES = 0.99
 LEAD_MINUTES_BEFORE_EVENT = 75
 
-TARGET_MINUTES_BEFORE = 75
-WINDOW_HALF_WIDTH = 45  # Triggers roughly between 30 and 120 minutes before event
+MIN_MINUTES_BEFORE = 15
+MAX_MINUTES_BEFORE = 180  # Triggers roughly between 15 and 180 minutes before event
 FORCE_SEND = os.getenv("FORCE_SEND", "false").lower() == "true"
 
 STATE_DIR = Path(".cache_state")
@@ -222,7 +222,7 @@ if __name__ == "__main__":
         active_lead = override_mins if override_mins is not None else LEAD_MINUTES_BEFORE_EVENT
         window_low = active_lead - WINDOW_HALF_WIDTH
         window_high = active_lead + WINDOW_HALF_WIDTH
-        in_window = window_low <= minutes_until <= window_high
+        in_window = MIN_MINUTES_BEFORE <= minutes_until <= MAX_MINUTES_BEFORE
         already_sent = has_already_sent(flight_key)
 
         est = estimate_trip(flight_dt, lead_minutes=active_lead)
