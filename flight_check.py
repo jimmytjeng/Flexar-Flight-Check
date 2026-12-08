@@ -198,21 +198,32 @@ def get_upcoming_flights(ics_url: str, now_local: datetime) -> list[dict]:
         day_sectors.sort(key=lambda s: s["start_local"])
         arrivals = [s for s in day_sectors if s["direction"] == "ARR"]
 
-        # On 4+ sector days (e.g. SIN-A-SIN-B-SIN), skip the mid-day turnaround arrival (Sector 2)
-        skip_first_arrival = len(day_sectors) >= 4 and len(arrivals) >= 2
-        skipped_one = False
+        # On 4+ sector days, keep only the first SIN departure (Sector 1) and final SIN arrival (Sector 4)
+        if len(day_sectors) >= 4:
+            deps = [s for s in day_sectors if s["direction"] == "DEP"]
+            arrs = [s for s in day_sectors if s["direction"] == "ARR"]
+            keep_ids = set()
+            if deps:
+                keep_ids.add(id(deps[0]))
+            if arrs:
+                keep_ids.add(id(arrs[-1]))
+            day_sectors_to_check = [s for s in day_sectors if id(s) in keep_ids]
+        else:
+            day_sectors_to_check = day_sectors
 
-        for sec in day_sectors:
-            if sec["direction"] == "ARR" and skip_first_arrival and not skipped_one:
-                skipped_one = True
-                continue
-
+        for sec in day_sectors_to_check:
             # Keep departures that haven't departed yet, and arrivals within 30m post-landing
             cutoff = now_local if sec["direction"] == "DEP" else now_local - timedelta(minutes=30)
             if sec["ref_dt"] >= cutoff:
                 sec["flight_key"] = f"{sec['direction']}|{sec['ref_dt'].isoformat()}|{sec['summary']}"
                 filtered.append(sec)
-
+                
+            # Keep departures that haven't departed yet, and arrivals within 30m post-landing
+            cutoff = now_local if sec["direction"] == "DEP" else now_local - timedelta(minutes=30)
+            if sec["ref_dt"] >= cutoff:
+                sec["flight_key"] = f"{sec['direction']}|{sec['ref_dt'].isoformat()}|{sec['summary']}"
+                filtered.append(sec)
+    
     filtered.sort(key=lambda s: s["ref_dt"])
     return filtered
 
